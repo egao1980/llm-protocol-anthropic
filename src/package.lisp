@@ -51,6 +51,9 @@
            #:anthropic-prompt-cache
            #:anthropic-server-compaction
            #:+anthropic-native-tools+
-           #:encode-image-part))
+           #:encode-image-part
+           #:anthropic-model-context-window
+           #:anthropic-table-context-window
+           #:+anthropic-context-windows+))
 
 (in-package #:llm-protocol-anthropic)
