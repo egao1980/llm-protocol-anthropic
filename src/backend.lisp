@@ -100,7 +100,10 @@ Env ANTHROPIC_CONNECT_TIMEOUT.")
    (prompt-cache :initarg :prompt-cache :accessor anthropic-prompt-cache
                  :initform :auto
                  :documentation "Mark prompt-cache breakpoints: T, NIL, or :AUTO
-(only for the :official dialect). Per call: settings extra :prompt-cache.")))
+(only for the :official dialect). Per call: settings extra :prompt-cache.")
+   (model-windows :initform nil
+                  :documentation "NIL, or an EQUAL table model id → context window
+(or NIL): ANTHROPIC-MODEL-CONTEXT-WINDOW's cache (context-window.lisp).")))
 
 (defun %resolve-api-key (value supplied-p &rest env-names)
   "API key from a constructor argument (llm-protocol#10).
@@ -871,7 +874,10 @@ Keep START's prompt counts where DELTA leaves them out."
       (or (mapcar (lambda (m)
                     (make-llm-model-info
                      :id (if (hash-table-p m) (gethash "id" m) (%str m))
-                     :owned-by "anthropic"))
+                     :owned-by "anthropic"
+                     :context-window (and (hash-table-p m)
+                                          (let ((n (gethash "max_input_tokens" m)))
+                                            (and (integerp n) (plusp n) n)))))
                   (llm-protocol::%as-list
                    (or (and (hash-table-p obj) (gethash "data" obj)) obj)))
           (list (make-llm-model-info :id (anthropic-default-model backend)
