@@ -8,6 +8,12 @@
 (defparameter +default-llama-server-base-url+ "http://127.0.0.1:8080/v1")
 (defparameter +default-anthropic-version+ "2023-06-01")
 
+(defparameter +default-anthropic-model+ "claude-opus-5-5"
+  "Model id used when neither :DEFAULT-MODEL nor ANTHROPIC_MODEL names one.
+An alias without a date: Anthropic's current default model (Claude Opus 5.5).
+Retired ids answer HTTP 404, so this follows the Models API (GET /v1/models):
+the live test in tests/backend-test.lisp checks it is still served.")
+
 (defun %env (name)
   (let ((v (uiop:getenv name)))
     (and v (plusp (length v)) v)))
@@ -69,7 +75,7 @@ producing tokens is never cut off, however long it runs.")
             :documentation "NIL or an HTTP-PROTOCOL:SECRET (prints redacted).
 ANTHROPIC-API-KEY reads the plain string.")
    (default-model :initarg :default-model :accessor anthropic-default-model
-                  :initform "claude-sonnet-4-20250514")
+                  :initform +default-anthropic-model+)
    (version :initarg :version :accessor anthropic-version
             :initform +default-anthropic-version+)
    (betas :initarg :betas :accessor anthropic-betas :initform nil)
@@ -169,7 +175,7 @@ non-streaming request; :STREAM-IDLE-TIMEOUT (ANTHROPIC_STREAM_IDLE_TIMEOUT,
                  :api-key (%resolve-api-key api-key api-key-p
                                            "ANTHROPIC_API_KEY" "ANTHROPIC_AUTH_TOKEN")
                  :default-model (or default-model (%env "ANTHROPIC_MODEL")
-                                    "claude-sonnet-4-20250514")
+                                    +default-anthropic-model+)
                  :version (or version (%env "ANTHROPIC_VERSION")
                               +default-anthropic-version+)
                  :betas (or betas

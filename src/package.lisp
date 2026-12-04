@@ -20,6 +20,7 @@
            #:+default-vllm-base-url+
            #:+default-llama-server-base-url+
            #:+default-anthropic-version+
+           #:+default-anthropic-model+
            #:anthropic-tool
            #:anthropic-tool-p
            #:make-anthropic-tool

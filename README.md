@@ -27,7 +27,7 @@ vLLM / llama-server (same class, **`:dialect :compat`**):
 (stack-llm-anthropic:make-llama-server-anthropic-backend)  ; http://127.0.0.1:8080/v1
 ```
 
-Compat **flattens** Anthropic-native tools (`web_search_20260209`, …) to `{name, input_schema}` — vLLM / llama-server do not speak official tool types. Server-side `server_tool_use` is rewritten to `tool_use` on the way out. `:native-tools` is **official only**. vLLM tools need `--enable-auto-tool-choice`. Official default: `https://api.anthropic.com/v1`, model `claude-sonnet-4-20250514`. Env: `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` / `ANTHROPIC_VERSION` / `ANTHROPIC_BETA`. Headers: `x-api-key` **and** `Authorization: Bearer` (vLLM wants bearer) + `anthropic-version: 2023-06-01`. `max_tokens` is required — default **4096**.
+Compat **flattens** Anthropic-native tools (`web_search_20260209`, …) to `{name, input_schema}` — vLLM / llama-server do not speak official tool types. Server-side `server_tool_use` is rewritten to `tool_use` on the way out. `:native-tools` is **official only**. vLLM tools need `--enable-auto-tool-choice`. Official default: `https://api.anthropic.com/v1`, model `+default-anthropic-model+` = **`claude-opus-5-5`** (0.6.1, #15: the earlier `claude-sonnet-4-20250514` was retired on 2026-06-15 and answers 404). The default is an alias without a date, kept on a model the [Models API](https://platform.claude.com/docs/en/api/models/list) (`GET /v1/models`) serves; the live test (`LLM_ANTHROPIC_LIVE=1`) checks it. `:default-model` or `ANTHROPIC_MODEL` picks another (`claude-sonnet-5-5` is cheaper and faster). Env: `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_BASE_URL` / `ANTHROPIC_MODEL` / `ANTHROPIC_VERSION` / `ANTHROPIC_BETA`. Headers: `x-api-key` **and** `Authorization: Bearer` (vLLM wants bearer) + `anthropic-version: 2023-06-01`. `max_tokens` is required — default **4096**.
 
 **Timeouts** (seconds; `nil`, `0` or env `none` = no limit). Left out, each reads its env var, then the default:
 
@@ -63,7 +63,7 @@ Register in the protocol catalog (llm-protocol **0.2.1**):
   (stack-llm:register-provider cat "anthropic" b)
   (stack-llm:register-provider cat "vllm"
                                (stack-llm-anthropic:make-vllm-anthropic-backend))
-  (stack-llm:resolve-backend cat "anthropic:claude-sonnet-4-20250514"))
+  (stack-llm:resolve-backend cat "anthropic:claude-sonnet-5-5"))
 ```
 
 Tests inject `request-fn`. Live: bind HTTP + set `ANTHROPIC_API_KEY`. CI needs published `llm-protocol` on GHCR.
