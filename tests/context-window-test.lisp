@@ -23,6 +23,8 @@ body); LOG's car collects the requested URLs."
 (deftest context-window-from-models-api
   (let* ((log (list nil))
          (backend (%models-backend (lambda (id) (values 200 (%model-object id 777000))) :log log)))
+    ;; A default other than the model asked first, so NIL is a second request.
+    (setf (llm-protocol-anthropic:anthropic-default-model backend) "claude-sonnet-5-5")
     (ok (= 777000 (llm-protocol:context-window backend "claude-opus-5-5"))
         "the API's max_input_tokens wins over the table")
     (ok (equal '("http://example.invalid/v1/models/claude-opus-5-5") (car log)))

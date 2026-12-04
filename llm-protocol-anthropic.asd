@@ -1,5 +1,5 @@
 (defsystem "llm-protocol-anthropic"
-  :version "0.6.0"
+  :version "0.6.1"
   :description "Anthropic Messages API backend for llm-protocol (official + vLLM / llama-server)"
   :author "egao1980"
   :license "MIT"
@@ -29,7 +29,9 @@
                (:file "backend-test")
                (:file "keys-test")
                (:file "timeout-test")
-               (:file "context-window-test"))
+               (:file "context-window-test")
+               ;; 0.6.1 (#15)
+               (:file "default-model-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))
