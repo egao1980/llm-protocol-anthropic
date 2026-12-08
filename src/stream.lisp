@@ -51,16 +51,20 @@
       (and (hash-table-p obj) (gethash "type" obj))))
 
 (defun %emit-part (on-part part)
+  "Call the caller's ON-PART with PART. What ON-PART signals stays the
+caller's: it is never translated into a transport error."
   (when (and on-part part)
-    (funcall on-part part)))
+    (without-transport-errors
+      (funcall on-part part))))
 
-(defun %stream-body (backend path object)
+(defun %stream-body (backend path object &key model)
   (multiple-value-bind (status body retry-after)
       (%request backend :post path object
                 :want-stream t
                 :accept "text/event-stream")
     (unless (<= 200 status 299)
-      (%decode status (%coerce-body-string body) retry-after))
+      (%decode status (%coerce-body-string body)
+               :retry-after retry-after :backend backend :model model))
     body))
 
 (defun %ensure-tool (table index)
@@ -94,7 +98,7 @@
        (not (and (anthropic-tool-call-part-p part)
                  (anthropic-tool-call-server-p part)))))
 
-(defun %consume-messages-sse (body on-part requested-model)
+(defun %consume-messages-sse (body on-part requested-model &optional backend)
   (let ((text (make-string-output-stream))
         (thinking (make-string-output-stream))
         (signature nil)
@@ -177,14 +181,9 @@
                   (when (gethash "usage" obj)
                     (setf usage (%merge-usage usage (%usage (gethash "usage" obj)))))))
                ((string-equal type "error")
-                (let* ((err (gethash "error" obj))
-                       (etype (and (hash-table-p err) (gethash "type" err)))
-                       (overloaded (equal etype "overloaded_error")))
-                  ;; Mid-stream overload is the API's 529: retry the step.
-                  (error 'llm-http-error
-                         :status (and overloaded 529)
-                         :retryable-p overloaded
-                         :message (%error-message obj "stream error"))))))))))
+                ;; A failure after the stream started (src/errors.lisp).
+                (error (%stream-error-condition
+                        backend obj (or seen-model requested-model))))))))))
     (let* ((think-s (get-output-stream-string thinking))
            (text-s (get-output-stream-string text))
            (keys (sort (delete-duplicates
@@ -216,6 +215,9 @@
   (multiple-value-bind (model body)
       (%messages-body backend turns :model model :settings settings
                       :tools tools :tool-choice tool-choice :stream t)
-    (%consume-messages-sse (let ((*request-betas* (%body-betas body)))
-                             (%stream-body backend "/messages" body))
-                           on-part model)))
+    (%call-with-anthropic-transport-errors
+     backend
+     (lambda ()
+       (%consume-messages-sse (let ((*request-betas* (%body-betas body)))
+                                (%stream-body backend "/messages" body :model model))
+                              on-part model backend)))))
