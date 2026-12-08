@@ -1001,3 +1001,18 @@ a compaction request with a signed block (or, with SUMMARY NIL, nothing)."
     (ok (equal "direct" (getf (llm-protocol-anthropic:anthropic-tool-call-extras back)
                               :caller)))
     (ok (equal "{\"q\":\"x\"}" (llm-protocol:llm-tool-call-part-arguments back)))))
+
+(deftest encode-image-part-base64-padding
+  "llm-protocol-anthropic#6: base64 via encoding-protocol, RFC 4648 padding."
+  (flet ((b64 (&rest bytes)
+           (gethash "data"
+                    (gethash "source"
+                             (llm-protocol-anthropic:encode-image-part
+                              (llm-protocol:make-llm-image-part
+                               :data (make-array (length bytes) :element-type '(unsigned-byte 8)
+                                                                :initial-contents bytes)
+                               :media-type "image/png"))))))
+    (ok (equal "AQ==" (b64 1)))
+    (ok (equal "AQI=" (b64 1 2)))
+    (ok (equal "AQIDBA==" (b64 1 2 3 4)))
+    (ok (equal "+/8=" (b64 251 255)))))
