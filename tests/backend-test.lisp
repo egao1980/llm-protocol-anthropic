@@ -779,8 +779,11 @@
                             (backend 529 "{\"error\":{\"type\":\"overloaded_error\"}}")
                             "hi")
                (llm-protocol:llm-http-error (e) e)))))
-    (ok (= 7 (llm-protocol-anthropic::%retry-after "7")))
-    (ng (llm-protocol-anthropic::%retry-after "Wed, 21 Oct 2015 07:28:00 GMT"))))
+    ;; 0.7.0: the raw header reaches MAKE-LLM-HTTP-ERROR (seconds or an HTTP date)
+    (let ((c (handler-case (llm-protocol:generate
+                            (backend 429 "{}" "Wed, 21 Oct 2015 07:28:00 GMT") "hi")
+               (llm-protocol:llm-http-error (e) e))))
+      (ok (eql 0 (llm-protocol:llm-http-error-retry-after c))))))
 
 (deftest anthropic-server-compaction
   (let ((seen nil) (seen-headers nil))

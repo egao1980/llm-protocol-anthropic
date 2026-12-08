@@ -83,7 +83,8 @@ a snapshot date, after any Bedrock prefix. A later version of a family
 none. Signals what %REQUEST and %DECODE signal."
   (let ((obj (multiple-value-bind (status text retry-after)
                  (%request backend :get (concatenate 'string "/models/" (quri:url-encode id)))
-               (%decode status text retry-after))))
+               (%decode status text :retry-after retry-after
+                                   :backend backend :model id))))
     (and (hash-table-p obj)
          (%positive-integer (gethash "max_input_tokens" obj)))))
 

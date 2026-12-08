@@ -226,6 +226,10 @@ non-streaming request; :STREAM-IDLE-TIMEOUT (ANTHROPIC_STREAM_IDLE_TIMEOUT,
   t)
 
 (defmethod backend-supports-p ((backend anthropic-backend)
+                               (feature (eql :structured-output)))
+  (not (eq (anthropic-dialect backend) :compat)))
+
+(defmethod backend-supports-p ((backend anthropic-backend)
                                (feature (eql :native-tools)))
   (not (eq (anthropic-dialect backend) :compat)))
 
@@ -278,12 +282,6 @@ STREAM-GENERATE from %BODY-BETAS), merged into anthropic-beta.")
        (babel:octets-to-string b :encoding :utf-8))
       (t ""))))
 
-(defun %retry-after (value)
-  "Seconds from a Retry-After header value; NIL for an HTTP date or junk."
-  (when (stringp value)
-    (let ((n (parse-integer value :junk-allowed t)))
-      (and (integerp n) (<= 0 n) n))))
-
 (defun %request-timeout-spec (backend want-stream)
   "http-protocol timeout plist for one request.
    Streaming: :CONNECT + :READ (idle), no :TOTAL, so a stream that keeps
@@ -309,9 +307,12 @@ STREAM-GENERATE from %BODY-BETAS), merged into anthropic-beta.")
             (if want-stream
                 (http-protocol:response-body res)
                 (%body-string res))
-            (%retry-after (http-protocol:response-header res "retry-after")))))
+            ;; the raw header: MAKE-LLM-HTTP-ERROR reads seconds or an HTTP date
+            (http-protocol:response-header res "retry-after"))))
 
 (defun %request (backend method path &optional object &key want-stream accept)
+  "→ (values status body retry-after). Transport failures are typed
+(%CALL-WITH-ANTHROPIC-TRANSPORT-ERRORS, src/errors.lisp); statuses are values."
   (let* ((custom (anthropic-request-fn backend))
          (url (%join (anthropic-base-url backend) path))
          (content (and object (stack-json:encode object)))
@@ -320,16 +321,19 @@ STREAM-GENERATE from %BODY-BETAS), merged into anthropic-beta.")
                                         (if want-stream
                                             "text/event-stream"
                                             "application/json")))))
-    (multiple-value-bind (status body retry-after)
-        (if custom
-            ;; a custom transport keeps its call shape and owns its timeouts
-            (funcall custom method url :headers headers :content content
-                     :want-stream want-stream)
-            (%http-request method url :headers headers :content content
-                                      :want-stream want-stream
-                                      :timeout (%request-timeout-spec
-                                                backend want-stream)))
-      (values status body retry-after))))
+    (%call-with-anthropic-transport-errors
+     backend
+     (lambda ()
+       (multiple-value-bind (status body retry-after)
+           (if custom
+               ;; a custom transport keeps its call shape and owns its timeouts
+               (funcall custom method url :headers headers :content content
+                                          :want-stream want-stream)
+               (%http-request method url :headers headers :content content
+                                         :want-stream want-stream
+                                         :timeout (%request-timeout-spec
+                                                   backend want-stream)))
+         (values status body retry-after))))))
 
 (defun %error-message (obj fallback)
   (cond
@@ -339,31 +343,6 @@ STREAM-GENERATE from %BODY-BETAS), merged into anthropic-beta.")
      (let ((err (gethash "error" obj)))
        (if (stringp err) err (princ-to-string err))))
     (t fallback)))
-
-(defun %decode (status body &optional retry-after)
-  (let ((obj (ignore-errors (stack-json:decode body))))
-    (cond
-      ((<= 200 status 299) (or obj (error 'llm-error :message "empty JSON body")))
-      (t
-       (restart-case
-           (let ((message (%error-message obj (format nil "HTTP ~a" status))))
-             (if (and (member status '(400 413))
-                      (or (context-overflow-text-p message)
-                          (context-overflow-text-p body)))
-                 (error 'llm-context-overflow
-                        :status status :body body :message message)
-                 (error 'llm-http-error
-                        :status status
-                        :body body
-                        :retry-after retry-after
-                        :retryable-p (http-status-retryable-p status)
-                        :message message)))
-         (retry ()
-           :report "Retry the HTTP request"
-           (llm-protocol::%invoke-retry))
-         (use-value (value)
-           :report "Use a supplied decoded object"
-           value))))))
 
 (defun %str (x)
   (cond
@@ -457,6 +436,8 @@ STREAM-GENERATE from %BODY-BETAS), merged into anthropic-beta.")
      (%ht "type" "text" "text" (or (llm-text-part-text part) "")))
     (llm-image-part
      (encode-image-part part))
+    (llm-audio-part
+     (%unsupported-audio-part part))
     (llm-thinking-part
      (let ((h (%ht "type" "thinking"
                    "thinking" (or (llm-thinking-part-text part) ""))))
@@ -471,6 +452,17 @@ STREAM-GENERATE from %BODY-BETAS), merged into anthropic-beta.")
           "content" (or (llm-tool-result-part-content part) "")
           "is_error" (if (llm-tool-result-part-error-p part) t :omit)))
     (llm-part nil)))
+
+(defun %unsupported-audio-part (part)
+  "The Messages API has no audio input block: signal LLM-UNSUPPORTED (#11).
+USE-VALUE sends a block of the caller's in its place; NIL drops the part."
+  (restart-case
+      (error 'llm-unsupported
+             :message (format nil "the Anthropic Messages API takes no audio input~@[ (~a)~]"
+                              (llm-audio-part-media-type part)))
+    (use-value (block)
+      :report "Send another content block in place of the audio part (NIL drops it)"
+      block)))
 
 (defun %content-blocks (parts)
   (let ((blocks (remove nil (mapcar #'%wire-part parts))))
@@ -743,10 +735,27 @@ summarize request and on every request that carries its signed block.")
                        "tool_choice" (%wire-tool-choice tool-choice)
                        "stream" (if stream t :omit))))
         (%apply-settings-extra body settings)
+        (%apply-output-format body settings)
         (%apply-server-compaction backend settings body)
         (when (%prompt-cache-p backend settings)
           (%mark-cache-breakpoints body))
         (values model body)))))
+
+(defun %apply-output-format (body settings)
+  "Structured outputs (#10): with an :OUTPUT schema and the :official dialect,
+set output_config.format to {type: json_schema, schema: <the JSON Schema>}.
+Other output_config keys (from :extra, e.g. effort) are kept; a format given
+there is replaced. The :compat dialect sends nothing (the reply is parsed and
+repaired by llm-protocol as before)."
+  (let ((schema (and settings (llm-settings-output settings))))
+    (when (and schema (eq *anthropic-dialect* :official))
+      (let* ((old (gethash "output_config" body))
+             (config (if (hash-table-p old) (%copy-ht old) (%ht))))
+        (setf (gethash "format" config)
+              (%ht "type" "json_schema"
+                   "schema" (structured-output-json-schema schema))
+              (gethash "output_config" body) config))))
+  body)
 
 (defun %finish-reason (raw)
   (cond
@@ -867,7 +876,9 @@ Keep START's prompt counts where DELTA leaves them out."
     (multiple-value-bind (status text retry-after)
         (let ((*request-betas* (%body-betas body)))
           (%request backend :post "/messages" body))
-      (%parse-message (%decode status text retry-after) model))))
+      (%parse-message (%decode status text :retry-after retry-after
+                                           :backend backend :model model)
+                      model))))
 
 (defmethod list-models ((backend anthropic-backend) &key)
   (handler-bind ((llm-http-error
@@ -876,7 +887,7 @@ Keep START's prompt counts where DELTA leaves them out."
                       (use-value nil c)))))
     (let ((obj (multiple-value-bind (status text)
                    (%request backend :get "/models")
-                 (%decode status text))))
+                 (%decode status text :backend backend))))
       (or (mapcar (lambda (m)
                     (make-llm-model-info
                      :id (if (hash-table-p m) (gethash "id" m) (%str m))

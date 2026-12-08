@@ -75,7 +75,9 @@ answers (the API rejects a compaction request then), or NIL."
       (multiple-value-bind (status text retry-after)
           (let ((*request-betas* (%body-betas body)))
             (%request backend :post "/messages" body))
-        (let* ((response (%parse-message (%decode status text retry-after) model))
+        (let* ((response (%parse-message (%decode status text :retry-after retry-after
+                                                         :backend backend :model model)
+                                                model))
                (block (find-if (lambda (p)
                                  (and (compaction-part-p p) (compaction-part-text p)))
                                (llm-response-parts response))))
