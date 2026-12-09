@@ -1,7 +1,7 @@
 (defsystem "llm-protocol-anthropic"
   :version "0.7.1"
   :description "Anthropic Messages API backend for llm-protocol (official + vLLM / llama-server)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "llm-protocol" "0.11.0") (:version "llm-protocol/http" "0.1.0") (:version "http-protocol" "0.4.3") "json-protocol" "json-backend-jzon" (:version "encoding-protocol" "0.7.0")
                "sse-protocol" "babel" "quri")
