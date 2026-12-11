@@ -107,7 +107,9 @@ caller's: it is never translated into a transport error."
         (finish :stop)
         (usage nil)
         (seen-model nil)
-        (id nil))
+        (id nil)
+        (stop-details nil)
+        (transformations nil))
     (%map-sse
      body
      (lambda (event)
@@ -120,7 +122,9 @@ caller's: it is never translated into a transport error."
                   (when (hash-table-p msg)
                     (setf id (gethash "id" msg)
                           seen-model (or (gethash "model" msg) seen-model)
-                          usage (or (%usage (gethash "usage" msg)) usage)))))
+                          usage (or (%usage (gethash "usage" msg)) usage)
+                          transformations (or (%input-transformations msg)
+                                              transformations)))))
                ((string-equal type "content_block_start")
                 (let* ((idx (or (gethash "index" obj) 0))
                        (block (gethash "content_block" obj)))
@@ -177,7 +181,11 @@ caller's: it is never translated into a transport error."
                 (let ((delta (gethash "delta" obj)))
                   (when (hash-table-p delta)
                     (when (gethash "stop_reason" delta)
-                      (setf finish (%finish-reason (gethash "stop_reason" delta)))))
+                      (setf finish (%finish-reason (gethash "stop_reason" delta))))
+                    (let ((sd (%json-plist (gethash "stop_details" delta))))
+                      (when sd (setf stop-details sd))))
+                  (let ((it (%input-transformations obj)))
+                    (when it (setf transformations it)))
                   (when (gethash "usage" obj)
                     (setf usage (%merge-usage usage (%usage (gethash "usage" obj)))))))
                ((string-equal type "error")
@@ -197,17 +205,19 @@ caller's: it is never translated into a transport error."
            (client (remove-if-not #'%client-tool-call-p extra)))
       (dolist (part extra)
         (%emit-part on-part part))
-      (make-llm-response
-       :id id
-       :parts (append (and (plusp (length think-s))
-                           (list (make-llm-thinking-part :text think-s
-                                                         :signature signature)))
-                      (and (plusp (length text-s))
-                           (list (make-llm-text-part :text text-s)))
-                      extra)
-       :model (or seen-model requested-model)
-       :finish-reason (if client :tool-use (or finish :stop))
-       :usage usage))))
+      (make-instance 'anthropic-response
+                     :id id
+                     :parts (append (and (plusp (length think-s))
+                                         (list (make-llm-thinking-part :text think-s
+                                                                       :signature signature)))
+                                    (and (plusp (length text-s))
+                                         (list (make-llm-text-part :text text-s)))
+                                    extra)
+                     :model (or seen-model requested-model)
+                     :finish-reason (if client :tool-use (or finish :stop))
+                     :usage usage
+                     :stop-details stop-details
+                     :input-transformations transformations))))
 
 (defmethod stream-generate ((backend anthropic-backend) turns &key model settings
                             tools tool-choice on-part output)
