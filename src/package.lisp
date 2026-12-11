@@ -55,6 +55,10 @@
            #:encode-image-part
            #:anthropic-model-context-window
            #:anthropic-table-context-window
-           #:+anthropic-context-windows+))
+           #:+anthropic-context-windows+
+           #:anthropic-response
+           #:anthropic-response-p
+           #:anthropic-response-stop-details
+           #:anthropic-response-input-transformations))
 
 (in-package #:llm-protocol-anthropic)

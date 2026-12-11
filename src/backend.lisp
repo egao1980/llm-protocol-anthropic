@@ -419,11 +419,15 @@ STREAM-GENERATE from %BODY-BETAS), merged into anthropic-beta.")
     (llm-audio-part
      (%unsupported-audio-part part))
     (llm-thinking-part
-     (let ((h (%ht "type" "thinking"
-                   "thinking" (or (llm-thinking-part-text part) ""))))
-       (when (llm-thinking-part-signature part)
-         (setf (gethash "signature" h) (llm-thinking-part-signature part)))
-       h))
+     (if (eq (llm-thinking-part-signature part) :redacted)
+         ;; %parse-block keeps redacted_thinking's data as the text
+         (%ht "type" "redacted_thinking"
+              "data" (or (llm-thinking-part-text part) ""))
+         (let ((h (%ht "type" "thinking"
+                       "thinking" (or (llm-thinking-part-text part) ""))))
+           (when (llm-thinking-part-signature part)
+             (setf (gethash "signature" h) (llm-thinking-part-signature part)))
+           h)))
     (llm-tool-call-part
      (%wire-tool-call part))
     (llm-tool-result-part
@@ -744,8 +748,45 @@ repaired by llm-protocol as before)."
     ((string-equal raw "max_tokens") :length)
     ((string-equal raw "tool_use") :tool-use)
     ((string-equal raw "compaction") :compaction)
-    ((or (string-equal raw "pause_turn") (string-equal raw "refusal")) :stop)
+    ;; #19: a refusal is HTTP 200 with no content; keep it apart from :stop
+    ((string-equal raw "refusal") :refusal)
+    ((string-equal raw "pause_turn") :pause-turn)
     (t :stop)))
+
+(defclass anthropic-response (llm-response)
+  ((stop-details :initarg :stop-details :initform nil
+                 :accessor anthropic-response-stop-details
+                 :documentation "stop_details as a plist (:type :category :explanation),
+or NIL. Set on a refusal.")
+   (input-transformations :initarg :input-transformations :initform nil
+                          :accessor anthropic-response-input-transformations
+                          :documentation "input_transformations as a list of plists
+(:type :path :reason), oldest first. Sent with the thinking-binding-controls
+beta: a thinking_dropped entry is a replayed thinking block the API dropped."))
+  (:documentation "An LLM-RESPONSE with the Messages API fields that have no
+protocol slot."))
+
+(defun anthropic-response-p (x)
+  (typep x 'anthropic-response))
+
+(defun %json-key (key)
+  (intern (substitute #\- #\_ (string-upcase key)) :keyword))
+
+(defun %json-plist (obj)
+  "A JSON object's scalar fields as a plist with keyword keys; null → NIL.
+Anything but a hash table → NIL."
+  (when (hash-table-p obj)
+    (let ((keys (sort (loop for k being the hash-keys of obj collect k) #'string<)))
+      (loop for k in keys
+            for v = (gethash k obj)
+            unless (or (hash-table-p v) (and (vectorp v) (not (stringp v))))
+              append (list (%json-key k) (if (eq v :null) nil v))))))
+
+(defun %input-transformations (obj)
+  (loop for e in (llm-protocol::%as-list (and (hash-table-p obj)
+                                              (gethash "input_transformations" obj)))
+        when (hash-table-p e)
+          collect (%json-plist e)))
 
 (defun %usage (obj)
   (when (hash-table-p obj)
@@ -839,13 +880,16 @@ Keep START's prompt counts where DELTA leaves them out."
   (let* ((blocks (llm-protocol::%as-list (and (hash-table-p obj)
                                               (gethash "content" obj))))
          (parts (remove nil (mapcar #'%parse-block blocks))))
-    (make-llm-response
-     :id (and (hash-table-p obj) (gethash "id" obj))
-     :parts parts
-     :model (or (and (hash-table-p obj) (gethash "model" obj)) requested-model)
-     :finish-reason (%finish-reason (and (hash-table-p obj)
-                                         (gethash "stop_reason" obj)))
-     :usage (%usage (and (hash-table-p obj) (gethash "usage" obj))))))
+    (make-instance 'anthropic-response
+                   :id (and (hash-table-p obj) (gethash "id" obj))
+                   :parts parts
+                   :model (or (and (hash-table-p obj) (gethash "model" obj)) requested-model)
+                   :finish-reason (%finish-reason (and (hash-table-p obj)
+                                                       (gethash "stop_reason" obj)))
+                   :usage (%usage (and (hash-table-p obj) (gethash "usage" obj)))
+                   :stop-details (%json-plist (and (hash-table-p obj)
+                                                   (gethash "stop_details" obj)))
+                   :input-transformations (%input-transformations obj))))
 
 (defmethod generate ((backend anthropic-backend) turns &key model settings
                      tools tool-choice output)
