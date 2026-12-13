@@ -1,5 +1,5 @@
 (defsystem "llm-protocol-anthropic"
-  :version "0.8.0"
+  :version "0.8.1"
   :description "Anthropic Messages API backend for llm-protocol (official + vLLM / llama-server)"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -37,7 +37,8 @@
                (:file "errors-test")
                (:file "output-audio-test")
                ;; 0.8.0 (#19, thinking replay)
-               (:file "thinking-replay-test"))
+               (:file "thinking-replay-test")
+               (:file "stream-thinking-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

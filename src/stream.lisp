@@ -98,10 +98,29 @@ caller's: it is never translated into a transport error."
        (not (and (anthropic-tool-call-part-p part)
                  (anthropic-tool-call-server-p part)))))
 
+(defun %ensure-think (table index)
+  "The accumulator of the thinking block at INDEX: its text, its signature,
+and for redacted_thinking the encrypted data."
+  (or (gethash index table)
+      (setf (gethash index table)
+            (list :out (make-string-output-stream) :signature nil
+                  :redacted nil))))
+
+(defun %think-from-acc (acc)
+  "One LLM-THINKING-PART per block, as %PARSE-BLOCK makes it; NIL when the
+block carried nothing."
+  (let ((data (getf acc :redacted)))
+    (if data
+        (make-llm-thinking-part :text data :signature :redacted)
+        (let ((tx (get-output-stream-string (getf acc :out)))
+              (sig (getf acc :signature)))
+          (when (or (plusp (length tx)) sig)
+            (make-llm-thinking-part :text tx :signature sig))))))
+
 (defun %consume-messages-sse (body on-part requested-model &optional backend)
   (let ((text (make-string-output-stream))
-        (thinking (make-string-output-stream))
-        (signature nil)
+        (thinks (make-hash-table :test 'eql))
+        (text-index nil)
         (tools (make-hash-table :test 'eql))
         (blocks (make-hash-table :test 'eql))
         (finish :stop)
@@ -131,6 +150,19 @@ caller's: it is never translated into a transport error."
                   (when (hash-table-p block)
                     (let ((btype (gethash "type" block)))
                       (cond
+                        ((string-equal btype "thinking")
+                         (let ((acc (%ensure-think thinks idx))
+                               (tx (%str (gethash "thinking" block)))
+                               (sig (gethash "signature" block)))
+                           (write-string tx (getf acc :out))
+                           (when (and (stringp sig) (plusp (length sig)))
+                             (setf (getf acc :signature) sig))))
+                        ((string-equal btype "redacted_thinking")
+                         (let ((acc (%ensure-think thinks idx)))
+                           (setf (getf acc :redacted)
+                                 (%str (or (gethash "data" block) "")))))
+                        ((string-equal btype "text")
+                         (unless text-index (setf text-index idx)))
                         ((or (string-equal btype "tool_use")
                              (%server-call-type-p btype))
                          (let ((acc (%ensure-tool tools idx)))
@@ -153,13 +185,14 @@ caller's: it is never translated into a transport error."
                       (cond
                         ((string-equal dtype "text_delta")
                          (let ((tx (%str (gethash "text" delta))))
+                           (unless text-index (setf text-index idx))
                            (when (plusp (length tx))
                              (write-string tx text)
                              (%emit-part on-part (make-llm-text-part :text tx)))))
                         ((string-equal dtype "thinking_delta")
                          (let ((tx (%str (gethash "thinking" delta))))
                            (when (plusp (length tx))
-                             (write-string tx thinking)
+                             (write-string tx (getf (%ensure-think thinks idx) :out))
                              (%emit-part on-part
                                          (make-llm-thinking-part :text tx)))))
                         ((string-equal dtype "compaction_delta")
@@ -169,7 +202,9 @@ caller's: it is never translated into a transport error."
                              (setf (gethash "content" block)
                                    (gethash "content" delta)))))
                         ((string-equal dtype "signature_delta")
-                         (setf signature (%str (gethash "signature" delta))))
+                         (let ((acc (%ensure-think thinks idx)))
+                           (setf (getf acc :signature)
+                                 (%str (gethash "signature" delta)))))
                         ((string-equal dtype "input_json_delta")
                          (let ((acc (%ensure-tool tools idx))
                                (partial (%str (gethash "partial_json" delta))))
@@ -192,29 +227,41 @@ caller's: it is never translated into a transport error."
                 ;; A failure after the stream started (src/errors.lisp).
                 (error (%stream-error-condition
                         backend obj (or seen-model requested-model))))))))))
-    (let* ((think-s (get-output-stream-string thinking))
-           (text-s (get-output-stream-string text))
+    (let* ((text-s (get-output-stream-string text))
            (keys (sort (delete-duplicates
                         (nconc (loop for k being the hash-keys of tools collect k)
-                               (loop for k being the hash-keys of blocks collect k)))
+                               (loop for k being the hash-keys of blocks collect k)
+                               (loop for k being the hash-keys of thinks collect k)
+                               (and (plusp (length text-s)) (list (or text-index 0)))))
                        #'<))
-           (extra (loop for k in keys
-                        collect (if (gethash k tools)
-                                    (%tool-from-acc (gethash k tools))
-                                    (make-anthropic-block-part (gethash k blocks)))))
-           (client (remove-if-not #'%client-tool-call-p extra)))
+           (extra nil)
+           (parts nil))
+      ;; One part per content block, in block order; text deltas stay one part
+      ;; at the index of the first text block.
+      (dolist (k keys)
+        (let ((think (gethash k thinks)))
+          (when think
+            (let ((part (%think-from-acc think)))
+              (when part (push part parts)))))
+        (when (and (plusp (length text-s)) (eql k (or text-index 0)))
+          (push (make-llm-text-part :text text-s) parts))
+        (let ((part (cond ((gethash k tools) (%tool-from-acc (gethash k tools)))
+                          ((gethash k blocks)
+                           (make-anthropic-block-part (gethash k blocks))))))
+          (when part
+            (push part extra)
+            (push part parts))))
+      (setf extra (nreverse extra)
+            parts (nreverse parts))
       (dolist (part extra)
         (%emit-part on-part part))
       (make-instance 'anthropic-response
                      :id id
-                     :parts (append (and (plusp (length think-s))
-                                         (list (make-llm-thinking-part :text think-s
-                                                                       :signature signature)))
-                                    (and (plusp (length text-s))
-                                         (list (make-llm-text-part :text text-s)))
-                                    extra)
+                     :parts parts
                      :model (or seen-model requested-model)
-                     :finish-reason (if client :tool-use (or finish :stop))
+                     :finish-reason (if (some #'%client-tool-call-p extra)
+                                        :tool-use
+                                        (or finish :stop))
                      :usage usage
                      :stop-details stop-details
                      :input-transformations transformations))))
