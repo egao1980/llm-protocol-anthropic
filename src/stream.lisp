@@ -123,7 +123,8 @@ block carried nothing."
         (text-index nil)
         (tools (make-hash-table :test 'eql))
         (blocks (make-hash-table :test 'eql))
-        (finish :stop)
+        (finish nil)
+        (terminal nil)
         (usage nil)
         (seen-model nil)
         (id nil)
@@ -216,13 +217,17 @@ block carried nothing."
                 (let ((delta (gethash "delta" obj)))
                   (when (hash-table-p delta)
                     (when (gethash "stop_reason" delta)
-                      (setf finish (%finish-reason (gethash "stop_reason" delta))))
+                      ;; #23: a stop reason ends the answer, as message_stop does
+                      (setf finish (%finish-reason (gethash "stop_reason" delta))
+                            terminal t))
                     (let ((sd (%json-plist (gethash "stop_details" delta))))
                       (when sd (setf stop-details sd))))
                   (let ((it (%input-transformations obj)))
                     (when it (setf transformations it)))
                   (when (gethash "usage" obj)
                     (setf usage (%merge-usage usage (%usage (gethash "usage" obj)))))))
+               ((string-equal type "message_stop")
+                (setf terminal t))
                ((string-equal type "error")
                 ;; A failure after the stream started (src/errors.lisp).
                 (error (%stream-error-condition
@@ -253,18 +258,32 @@ block carried nothing."
             (push part parts))))
       (setf extra (nreverse extra)
             parts (nreverse parts))
-      (dolist (part extra)
-        (%emit-part on-part part))
-      (make-instance 'anthropic-response
-                     :id id
-                     :parts parts
-                     :model (or seen-model requested-model)
-                     :finish-reason (if (some #'%client-tool-call-p extra)
-                                        :tool-use
-                                        (or finish :stop))
-                     :usage usage
-                     :stop-details stop-details
-                     :input-transformations transformations))))
+      (let ((final (cond ((not terminal) :incomplete)
+                         ;; #26: a call cut by max_tokens is not a tool call to run
+                         ((and (some #'%client-tool-call-p extra)
+                               (member finish '(nil :stop :tool-use)))
+                          :tool-use)
+                         (t (or finish :stop)))))
+        (dolist (part extra)
+          ;; #23, #26: a call from a cut or stopped answer is kept in the
+          ;; response but not handed to ON-PART as one to run
+          (unless (and (llm-tool-call-part-p part)
+                       (member final '(:incomplete :length :content-filter :refusal)))
+            (%emit-part on-part part)))
+        (let ((response (make-instance 'anthropic-response
+                                       :id id
+                                       :parts parts
+                                       :model (or seen-model requested-model)
+                                       :finish-reason final
+                                       :usage usage
+                                       :stop-details stop-details
+                                       :input-transformations transformations)))
+          (if terminal
+              response
+              (signal-incomplete-response
+               response
+               :message (format nil "stream closed before message_stop (~d part~:p received)"
+                                (length parts)))))))))
 
 (defmethod stream-generate ((backend anthropic-backend) turns &key model settings
                             tools tool-choice on-part output)
