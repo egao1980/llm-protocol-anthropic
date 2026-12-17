@@ -125,6 +125,28 @@ Env ANTHROPIC_CONNECT_TIMEOUT.")
                   :message (format nil "api-key must be a string, NIL, :none or :env, got a ~(~A~)"
                                    (type-of value))))))
 
+(defparameter +anthropic-api-host+ "api.anthropic.com"
+  "The one remote host a key read from the environment is sent to (#24).")
+
+(defun %loopback-host-p (host)
+  "T when HOST (a URL host, IPv6 in brackets or not) is localhost or a
+loopback address."
+  (let ((h (string-trim "[]" host)))
+    (or (string-equal h "localhost")
+        (let ((ip (ignore-errors (ip-protocol:parse-ip h))))
+          (and ip (ip-protocol:ip-loopback-p ip))))))
+
+(defun %env-key-allowed-p (base-url)
+  "#24: T when a key read from the environment may go to BASE-URL: https on
++ANTHROPIC-API-HOST+, or any scheme on a loopback host. Elsewhere the
+caller passes :API-KEY (a key, or :ENV for the environment key)."
+  (let* ((uri (ignore-errors (quri:uri base-url)))
+         (host (and uri (quri:uri-host uri)))
+         (scheme (and uri (quri:uri-scheme uri))))
+    (and (stringp host)
+         (or (and (equalp scheme "https") (string-equal host +anthropic-api-host+))
+             (%loopback-host-p host)))))
+
 (defun %key-secret (value)
   "VALUE (string, SECRET or NIL) as a SECRET, or NIL."
   (let ((v (http-protocol:reveal value)))
@@ -154,56 +176,69 @@ Env ANTHROPIC_CONNECT_TIMEOUT.")
 then the default: :REQUEST-TIMEOUT (ANTHROPIC_TIMEOUT, 600) caps a
 non-streaming request; :STREAM-IDLE-TIMEOUT (ANTHROPIC_STREAM_IDLE_TIMEOUT,
 300) fails a stream silent that long, with no total cap; :CONNECT-TIMEOUT
-(ANTHROPIC_CONNECT_TIMEOUT, 30). A custom :REQUEST-FN owns its own timeouts."
-  (make-instance 'anthropic-backend
-                 :request-timeout (%resolve-seconds
-                                   request-timeout request-timeout-p "ANTHROPIC_TIMEOUT"
-                                   +default-anthropic-request-timeout+ :request-timeout)
-                 :stream-idle-timeout (%resolve-seconds
-                                       stream-idle-timeout stream-idle-timeout-p
-                                       "ANTHROPIC_STREAM_IDLE_TIMEOUT"
-                                       +default-anthropic-stream-idle-timeout+
-                                       :stream-idle-timeout)
-                 :connect-timeout (%resolve-seconds
-                                   connect-timeout connect-timeout-p
-                                   "ANTHROPIC_CONNECT_TIMEOUT"
-                                   +default-anthropic-connect-timeout+ :connect-timeout)
-                 :server-compaction server-compaction
-                 :prompt-cache prompt-cache
-                 :base-url (or base-url (%env "ANTHROPIC_BASE_URL")
-                               +default-anthropic-base-url+)
-                 :api-key (%resolve-api-key api-key api-key-p
-                                           "ANTHROPIC_API_KEY" "ANTHROPIC_AUTH_TOKEN")
-                 :default-model (or default-model (%env "ANTHROPIC_MODEL")
-                                    +default-anthropic-model+)
-                 :version (or version (%env "ANTHROPIC_VERSION")
-                              +default-anthropic-version+)
-                 :betas (or betas
-                            (let ((v (%env "ANTHROPIC_BETA")))
-                              (and v (uiop:split-string v :separator ","))))
-                 :dialect (or dialect :official)
-                 :request-fn request-fn))
+(ANTHROPIC_CONNECT_TIMEOUT, 30). A custom :REQUEST-FN owns its own timeouts.
+:API-KEY left out reads ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN only when the
+base URL is https://api.anthropic.com or a loopback host (#24); elsewhere pass
+the key, or :ENV to send the environment key there on purpose."
+  (let ((base-url (or base-url (%env "ANTHROPIC_BASE_URL")
+                      +default-anthropic-base-url+)))
+    (make-instance 'anthropic-backend
+                   :request-timeout (%resolve-seconds
+                                     request-timeout request-timeout-p "ANTHROPIC_TIMEOUT"
+                                     +default-anthropic-request-timeout+ :request-timeout)
+                   :stream-idle-timeout (%resolve-seconds
+                                         stream-idle-timeout stream-idle-timeout-p
+                                         "ANTHROPIC_STREAM_IDLE_TIMEOUT"
+                                         +default-anthropic-stream-idle-timeout+
+                                         :stream-idle-timeout)
+                   :connect-timeout (%resolve-seconds
+                                     connect-timeout connect-timeout-p
+                                     "ANTHROPIC_CONNECT_TIMEOUT"
+                                     +default-anthropic-connect-timeout+ :connect-timeout)
+                   :server-compaction server-compaction
+                   :prompt-cache prompt-cache
+                   :base-url base-url
+                   :api-key (and (or api-key-p (%env-key-allowed-p base-url))
+                                 (%resolve-api-key api-key api-key-p
+                                                   "ANTHROPIC_API_KEY" "ANTHROPIC_AUTH_TOKEN"))
+                   :default-model (or default-model (%env "ANTHROPIC_MODEL")
+                                      +default-anthropic-model+)
+                   :version (or version (%env "ANTHROPIC_VERSION")
+                                +default-anthropic-version+)
+                   :betas (or betas
+                              (let ((v (%env "ANTHROPIC_BETA")))
+                                (and v (uiop:split-string v :separator ","))))
+                   :dialect (or dialect :official)
+                   :request-fn request-fn)))
 
 (defun make-vllm-anthropic-backend (&rest args &key base-url dialect
+                                                 (api-key :none)
                                     &allow-other-keys)
+  "A vLLM server: :COMPAT dialect, no key unless :API-KEY is given (#24)."
   (let ((args (copy-list args)))
     (remf args :base-url)
     (remf args :dialect)
+    (remf args :api-key)
     (apply #'make-anthropic-backend
            :base-url (or base-url (%env "ANTHROPIC_BASE_URL")
                          +default-vllm-base-url+)
            :dialect (or dialect :compat)
+           :api-key api-key
            args)))
 
 (defun make-llama-server-anthropic-backend (&rest args &key base-url dialect
+                                                         (api-key :none)
                                             &allow-other-keys)
+  "A llama-server: :COMPAT dialect, no key unless :API-KEY is given (#24)."
   (let ((args (copy-list args)))
     (remf args :base-url)
     (remf args :dialect)
+    (remf args :api-key)
     (apply #'make-anthropic-backend
            :base-url (or base-url (%env "ANTHROPIC_BASE_URL")
                          +default-llama-server-base-url+)
            :dialect (or dialect :compat)
+           :api-key api-key
            args)))
 
 (defun use-anthropic-backend (&rest args &key &allow-other-keys)
@@ -302,6 +337,8 @@ STREAM-GENERATE from %BODY-BETAS), merged into anthropic-beta.")
                     :headers headers
                     :timeout timeout
                     :want-stream (and want-stream t)
+                    ;; #24: no redirect: the key never follows one to another host
+                    :max-redirects 0
                     (and content (list :content content)))))
     (values (http-protocol:response-status res)
             (if want-stream
@@ -423,11 +460,16 @@ STREAM-GENERATE from %BODY-BETAS), merged into anthropic-beta.")
          ;; %parse-block keeps redacted_thinking's data as the text
          (%ht "type" "redacted_thinking"
               "data" (or (llm-thinking-part-text part) ""))
-         (let ((h (%ht "type" "thinking"
-                       "thinking" (or (llm-thinking-part-text part) ""))))
-           (when (llm-thinking-part-signature part)
-             (setf (gethash "signature" h) (llm-thinking-part-signature part)))
-           h)))
+         (let ((sig (llm-thinking-part-signature part)))
+           ;; #25: the Messages API refuses an unsigned thinking block (another
+           ;; provider's reasoning, a store that lost it): left out on :official
+           (unless (and (not (and (stringp sig) (plusp (length sig))))
+                        (not (eq *anthropic-dialect* :compat)))
+             (let ((h (%ht "type" "thinking"
+                           "thinking" (or (llm-thinking-part-text part) ""))))
+               (when sig
+                 (setf (gethash "signature" h) sig))
+               h)))))
     (llm-tool-call-part
      (%wire-tool-call part))
     (llm-tool-result-part
