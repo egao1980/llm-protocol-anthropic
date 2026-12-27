@@ -86,3 +86,22 @@
     (ok (%token-free-p (with-output-to-string (s) (describe b s))))
     (ok (search "headers" (string-downcase bt)))
     (ok (%token-free-p bt))))
+
+(deftest-parametrize anthropic-key-not-in-errors
+    ;; cl-stack#1357: whole, cut, and escaped
+    ((key said)
+     ("sk-ant-4b8e2f17c9" "bad key sk-ant-4b8e2f17c9")
+     ("sk-ant-4b8e2f17c9" "bad key sk-ant-4b8e***")
+     ("sk/ant+4b8e2f17c9" "bad key sk%2Fant%2B4b8e2f17c9"))
+  (let ((err (handler-case
+                 (llm-protocol:generate
+                  (llm-protocol-anthropic:make-anthropic-backend
+                   :api-key key :base-url "http://example.invalid"
+                   :request-fn (lambda (method url &key headers content want-stream)
+                                 (declare (ignore method url headers content want-stream))
+                                 (values 401 (format nil "{\"error\":{\"message\":\"~a\"}}" said))))
+                  "hi" :model "m")
+               (llm-protocol:llm-http-error (e) e))))
+    (dolist (text (list (llm-protocol:llm-error-message err) (llm-protocol:llm-http-error-body err)))
+      (ok (search "bad key [REDACTED]" text) text)
+      (ng (search "4b8e" text)))))
