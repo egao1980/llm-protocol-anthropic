@@ -25,17 +25,12 @@
 ;;;   The caller's ON-PART runs outside that scope (%EMIT-PART).
 
 (defun %scrub-api-key (backend text)
-  "TEXT with BACKEND's exact API key replaced by \"[redacted]\". A key shorter
-than 8 characters is left alone; anything that is not a string is returned as
-given."
+  "TEXT without BACKEND's API key, also where it is escaped or cut
+(REDACTION-PROTOCOL:REDACT-KNOWN-SECRETS). Anything that is not a string is
+returned as given."
   (let ((key (and backend (anthropic-api-key backend))))
-    (if (and (stringp text) (stringp key) (>= (length key) 8) (search key text))
-        (with-output-to-string (out)
-          (loop for start = 0 then (+ hit (length key))
-                for hit = (search key text :start2 start)
-                do (write-string text out :start start :end hit)
-                while hit
-                do (write-string "[redacted]" out)))
+    (if (and (stringp text) key)
+        (redaction-protocol:redact-known-secrets text key)
         text)))
 
 (defun %anthropic-http-error (backend status &key body message retry-after model)
@@ -66,7 +61,7 @@ with RETRY and USE-VALUE restarts."
           (restart-case (error condition)
             (retry ()
               :report "Retry the HTTP request"
-              (llm-protocol::%invoke-retry))
+              (llm-protocol:invoke-outer-retry))
             (use-value (value)
               :report "Use a supplied decoded object"
               value))))))
