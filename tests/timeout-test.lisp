@@ -6,15 +6,22 @@
 ;;; real HTTP through http-backend-async x libuv, with sub-second pacing so
 ;;; a 1-2 s "old cap" stands in for the old 180 s one.
 
+(defun %async-http-p ()
+  "False on ABCL: http-backend-async needs sockets with a descriptor."
+  #+abcl nil
+  #-abcl t)
+
 (defmacro %with-async-http (&body body)
   "Bind http-backend-async × libuv like http-parity WITH-PARITY."
-  `(let* ((eb (event-backend-libuv:make-libuv-backend))
-          (el (event-protocol:make-event-loop eb))
-          (http-backend-async:*event-backend-maker* (lambda () eb)))
-     (event-protocol:with-event-backend (eb)
-       (event-protocol:with-event-loop-var (el)
-         (let ((http-protocol:*http-backend* (http-backend-async:make-async-backend)))
-           ,@body)))))
+  `(if (not (%async-http-p))
+       (skip "http-backend-async does not run on this Lisp")
+       (let* ((eb (event-backend-libuv:make-libuv-backend))
+              (el (event-protocol:make-event-loop eb))
+              (http-backend-async:*event-backend-maker* (lambda () eb)))
+         (event-protocol:with-event-backend (eb)
+           (event-protocol:with-event-loop-var (el)
+             (let ((http-protocol:*http-backend* (http-backend-async:make-async-backend)))
+               ,@body))))))
 
 (defun %read-crlf-line (stream)
   (let ((out (make-array 0 :element-type '(unsigned-byte 8)
@@ -195,24 +202,6 @@
     (let ((r (llm-protocol:generate (%backend base :request-timeout nil) "hi"
                                     :model "local")))
       (ok (equal "late" (llm-protocol:llm-response-text r)) "NIL: no cap"))))
-
-(defmacro %with-env ((&rest bindings) &body body)
-  "Set env vars for BODY; restore (empty = unset for %ENV) after."
-  (let ((olds (loop repeat (length bindings) collect (gensym "OLD"))))
-    `(let ,(loop for (name) in bindings for old in olds
-                 collect `(,old (or (uiop:getenv ,name) "")))
-       (unwind-protect
-            (progn
-              ,@(loop for (name value) in bindings
-                      collect `(setf (uiop:getenv ,name) ,value))
-              ,@body)
-         ,@(loop for (name) in bindings for old in olds
-                 collect `(setf (uiop:getenv ,name) ,old))))))
-
-(defun %env-settable-p ()
-  (ignore-errors
-   (%with-env (("LLM_ANTHROPIC_ENV_PROBE" "1"))
-     (equal "1" (uiop:getenv "LLM_ANTHROPIC_ENV_PROBE")))))
 
 (deftest timeouts-from-the-environment
   (if (%env-settable-p)
